@@ -334,6 +334,7 @@ func TestGetRegisteredAllocatorNames(t *testing.T) {
 	assert.Contains(t, names, "consistent-hashing")
 	assert.Contains(t, names, "least-weighted")
 	assert.Contains(t, names, "per-node")
+	assert.Contains(t, names, "weighted")
 }
 
 func TestNewCollector(t *testing.T) {

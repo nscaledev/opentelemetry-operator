@@ -40,4 +40,4 @@ jobs:
           context: cmd/otel-allocator
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/yonatan-ess/target-allocator:${{ steps.tag.outputs.tag }}
+          tags: ghcr.io/${{ github.repository_owner }}/target-allocator:${{ steps.tag.outputs.tag }}

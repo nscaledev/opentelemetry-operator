@@ -554,3 +554,56 @@ func Test_closeChannel(t *testing.T) {
 		synctest.Wait()
 	})
 }
+
+func Test_collectorCarriesPodIP(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		podWatcher := getTestPodWatcher(0)
+		p := pod("test-pod-ip")
+		p.Status.PodIP = "10.1.2.3"
+		_, err := podWatcher.k8sClient.CoreV1().Pods("test-ns").Create(t.Context(), p, metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		var actual map[string]*allocation.Collector
+		mapMutex := sync.Mutex{}
+		go func() {
+			err := podWatcher.Watch("test-ns", &labelSelector, func(colMap map[string]*allocation.Collector) {
+				mapMutex.Lock()
+				defer mapMutex.Unlock()
+				actual = colMap
+			})
+			require.NoError(t, err)
+		}()
+		synctest.Wait()
+		time.Sleep(podWatcher.minUpdateInterval)
+		synctest.Wait()
+
+		mapMutex.Lock()
+		require.Contains(t, actual, "test-pod-ip")
+		assert.Equal(t, "10.1.2.3", actual["test-pod-ip"].IP)
+		mapMutex.Unlock()
+		podWatcher.Close()
+		synctest.Wait()
+	})
+}
+
+// An empty collector set must still be reported, or a startup gate waiting on it never opens.
+func Test_emptyCollectorSetIsReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		podWatcher := getTestPodWatcher(0)
+		var calls atomic.Int32
+		go func() {
+			err := podWatcher.Watch("test-ns", &labelSelector, func(colMap map[string]*allocation.Collector) {
+				assert.Empty(t, colMap)
+				calls.Add(1)
+			})
+			require.NoError(t, err)
+		}()
+		synctest.Wait()
+		// Cache sync is polled every 100ms.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(1), calls.Load())
+		podWatcher.Close()
+		synctest.Wait()
+	})
+}

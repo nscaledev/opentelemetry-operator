@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -110,6 +111,38 @@ type Config struct {
 	Telemetry                    TelemetryConfig          `yaml:"telemetry,omitempty"`
 	CollectorNotReadyGracePeriod time.Duration            `yaml:"collector_not_ready_grace_period,omitempty"`
 	AllowInsecureAuthSecrets     bool                     `yaml:"allow_insecure_auth_secrets,omitempty"`
+	// Weighted configures the weighted allocation strategy. Zero values use the strategy defaults.
+	Weighted WeightedConfig `yaml:"weighted,omitempty"`
+}
+
+// WeightedConfig holds the options of the weighted allocation strategy.
+type WeightedConfig struct {
+	WeightsPort         int           `yaml:"weights_port,omitempty"`
+	WeightsPath         string        `yaml:"weights_path,omitempty"`
+	PollInterval        time.Duration `yaml:"poll_interval,omitempty"`
+	PollTimeout         time.Duration `yaml:"poll_timeout,omitempty"`
+	RebalanceThreshold  float64       `yaml:"rebalance_threshold,omitempty"`
+	MaxMovesPerInterval int           `yaml:"max_moves_per_interval,omitempty"`
+	MinMoveInterval     time.Duration `yaml:"min_move_interval,omitempty"`
+}
+
+func (w WeightedConfig) validate() error {
+	if w.WeightsPort < 0 || w.WeightsPort > 65535 {
+		return fmt.Errorf("weighted.weights_port %d is out of range", w.WeightsPort)
+	}
+	if w.WeightsPath != "" && !strings.HasPrefix(w.WeightsPath, "/") {
+		return fmt.Errorf("weighted.weights_path %q must start with /", w.WeightsPath)
+	}
+	if w.PollInterval < 0 || w.PollTimeout < 0 || w.MinMoveInterval < 0 {
+		return errors.New("weighted durations must not be negative")
+	}
+	if w.RebalanceThreshold < 0 {
+		return errors.New("weighted.rebalance_threshold must not be negative")
+	}
+	if w.MaxMovesPerInterval < 0 {
+		return errors.New("weighted.max_moves_per_interval must not be negative")
+	}
+	return nil
 }
 
 // AllocationStrategyConfig holds the per-strategy configuration for allocation strategies.
@@ -624,6 +657,9 @@ func ValidateConfig(config *Config) error {
 	}
 	if !slices.Contains(validFilterStrategies, config.FilterStrategy) {
 		return fmt.Errorf("invalid filter strategy %q, must be one of: %s, %s", config.FilterStrategy, FilterStrategyRelabelConfig, FilterStrategyNone)
+	}
+	if err := config.Weighted.validate(); err != nil {
+		return err
 	}
 	return validateTelemetry(config.Telemetry)
 }

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	yaml2 "github.com/ghodss/yaml"
@@ -34,6 +35,10 @@ import (
 	"github.com/open-telemetry/opentelemetry-operator/cmd/otel-allocator/internal/allocation"
 	"github.com/open-telemetry/opentelemetry-operator/cmd/otel-allocator/internal/target"
 )
+
+// TargetIDLabel carries a stable id per target so collectors can report weights for it.
+// Meta labels are excluded from the target hash, so adding it never changes allocation.
+const TargetIDLabel = "__meta_allocator_target_id"
 
 type collectorJSON struct {
 	Link string        `json:"_link"`
@@ -67,6 +72,14 @@ type Server struct {
 	// the global Prometheus default gatherer.
 	metricsGatherer    prometheus.Gatherer
 	httpMetricsHandler http.Handler
+
+	// scrapeConfigCount is the number of jobs in scrapeConfigResponse.
+	scrapeConfigCount int
+	// startupGated makes target endpoints answer 503 until the first targets and collectors sync.
+	startupGated     bool
+	readyCheck       func() bool
+	targetsSynced    atomic.Bool
+	collectorsSynced atomic.Bool
 }
 
 type Option func(*Server)
@@ -91,6 +104,50 @@ func WithTLSConfig(tlsConfig *tls.Config, httpsListenAddr string) Option {
 	}
 }
 
+// WithStartupGate makes /readyz, /scrape_configs and /jobs/<job>/targets report 503 until
+// MarkTargetsSynced and MarkCollectorsSynced were both called, so clients never get an empty allocation.
+func WithStartupGate() Option {
+	return func(s *Server) {
+		s.startupGated = true
+	}
+}
+
+// WithReadyCheck adds a condition the startup gate also waits for.
+func WithReadyCheck(check func() bool) Option {
+	return func(s *Server) {
+		s.readyCheck = check
+	}
+}
+
+// MarkTargetsSynced records that the first discovered targets were allocated.
+func (s *Server) MarkTargetsSynced() {
+	s.targetsSynced.Store(true)
+}
+
+// MarkCollectorsSynced records that the first collector set was applied.
+func (s *Server) MarkCollectorsSynced() {
+	s.collectorsSynced.Store(true)
+}
+
+// ready reports whether scrape configs are loaded and, with the startup gate, the first allocation is done.
+func (s *Server) ready() bool {
+	s.mtx.RLock()
+	loaded := s.scrapeConfigResponse != nil
+	noJobs := s.scrapeConfigCount == 0
+	s.mtx.RUnlock()
+	if !loaded {
+		return false
+	}
+	if !s.startupGated {
+		return true
+	}
+	// With no jobs, discovery never reports targets and an empty answer is correct.
+	if !s.collectorsSynced.Load() || (!s.targetsSynced.Load() && !noJobs) {
+		return false
+	}
+	return s.readyCheck == nil || s.readyCheck()
+}
+
 func WithInsecureAuthSecrets() Option {
 	return func(s *Server) {
 		s.allowInsecureAuthSecrets = true
@@ -106,6 +163,9 @@ func (s *Server) setRouter(router *gin.Engine) {
 	router.UseRawPath = true
 	router.UnescapePathValues = false
 	router.Use(s.PrometheusMiddleware)
+	// Browsers asking for the old debug pages land on the debug UI.
+	router.Use(s.uiRedirect)
+	s.registerUI(router)
 
 	router.GET("/", s.IndexHandler)
 	router.GET("/debug/collector", s.CollectorHTMLHandler)
@@ -266,6 +326,7 @@ func (s *Server) MarshalScrapeConfig(configs map[string]*promconfig.ScrapeConfig
 		s.ScrapeConfigMarshalledSecretResponse = jsonConfigNew
 	} else {
 		s.scrapeConfigResponse = jsonConfigNew
+		s.scrapeConfigCount = len(configs)
 	}
 	s.mtx.Unlock()
 
@@ -293,6 +354,10 @@ func (s *Server) ScrapeConfigsHandler(c *gin.Context) {
 		s.ScrapeConfigsHTMLHandler(c)
 		return
 	}
+	if s.startupGated && !s.ready() {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
 	s.mtx.RLock()
 	result := s.scrapeConfigResponse
 	if c.Request.TLS != nil || s.allowInsecureAuthSecrets {
@@ -309,11 +374,7 @@ func (s *Server) ScrapeConfigsHandler(c *gin.Context) {
 }
 
 func (s *Server) ReadinessProbeHandler(c *gin.Context) {
-	s.mtx.RLock()
-	result := s.scrapeConfigResponse
-	s.mtx.RUnlock()
-
-	if result != nil {
+	if s.ready() {
 		c.Status(http.StatusOK)
 	} else {
 		c.Status(http.StatusServiceUnavailable)
@@ -690,6 +751,10 @@ func (s *Server) ScrapeConfigsHTMLHandler(c *gin.Context) {
 }
 
 func (s *Server) TargetsHandler(c *gin.Context) {
+	if s.startupGated && !s.ready() {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
 	q := c.Request.URL.Query()["collector_id"]
 
 	jobIdParam := c.Params.ByName("job_id")
@@ -819,8 +884,10 @@ func registerPprof(g *gin.RouterGroup) {
 }
 
 func targetJsonFromTargetItem(item *target.Item) *targetJSON {
+	b := labels.NewBuilder(item.Labels)
+	b.Set(TargetIDLabel, item.Hash().String())
 	return &targetJSON{
 		TargetURL: []string{item.TargetURL},
-		Labels:    item.Labels,
+		Labels:    b.Labels(),
 	}
 }

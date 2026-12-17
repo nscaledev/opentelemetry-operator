@@ -92,6 +92,7 @@ func main() {
 	strategyConfig := allocation.StrategyConfig{
 		ConsistentHashing: allocation.ConsistentHashingStrategyConfig(cfg.AllocationStrategyConfig.ConsistentHashing),
 		LeastWeighted:     allocation.LeastWeightedStrategyConfig(cfg.AllocationStrategyConfig.LeastWeighted),
+		Weighted:          allocation.WeightedStrategyConfig(cfg.Weighted),
 	}
 	if fallback := cfg.GetTargetAllocatorFallbackStrategy(); fallback != nil {
 		strategyConfig.PerNode.FallbackStrategy = &allocation.FallbackStrategyConfig{
@@ -106,7 +107,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	httpOptions := []server.Option{}
+	// Answer 503 until the first discovery and allocation pass so clients never get an empty target list.
+	httpOptions := []server.Option{server.WithStartupGate(), server.WithReadyCheck(allocation.Settled(allocator))}
 	if cfg.HTTPS.Enabled {
 		var tlsConfig *tls.Config
 		var confErr error
@@ -138,7 +140,19 @@ func main() {
 	}
 	discoveryManager = discovery.NewManager(discoveryCtx, config.NopLogger, prometheus.DefaultRegisterer, sdMetrics)
 
-	targetDiscoverer, targetErr := target.NewDiscoverer(log, discoveryManager, cfg.FilterStrategy, srv, allocator.SetTargets)
+	setTargets := func(targets []*target.Item) {
+		allocator.SetTargets(targets)
+		srv.MarkTargetsSynced()
+	}
+	setCollectors := func(collectors map[string]*allocation.Collector) {
+		allocator.SetCollectors(collectors)
+		srv.MarkCollectorsSynced()
+	}
+	backgroundCtx, backgroundCancel := context.WithCancel(ctx)
+	defer backgroundCancel()
+	allocation.StartBackground(backgroundCtx, allocator)
+
+	targetDiscoverer, targetErr := target.NewDiscoverer(log, discoveryManager, cfg.FilterStrategy, srv, setTargets)
 	if targetErr != nil {
 		panic(targetErr)
 	}
@@ -215,7 +229,7 @@ func main() {
 		})
 	runGroup.Add(
 		func() error {
-			watchErr := collectorWatcher.Watch(cfg.CollectorNamespace, cfg.CollectorSelector, allocator.SetCollectors)
+			watchErr := collectorWatcher.Watch(cfg.CollectorNamespace, cfg.CollectorSelector, setCollectors)
 			setupLog.Info("Collector watcher exited")
 			return watchErr
 		},

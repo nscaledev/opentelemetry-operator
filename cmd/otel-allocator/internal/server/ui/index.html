@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>target allocator debugger</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><span class="logo"><i></i><i></i><i></i></span><span>target allocator<small>debugger</small></span></div>
+  <a id="pill" class="pill" href="#/overview" title="overall status"><span class="pulse"></span><span id="pill-text">connecting…</span></a>
+  <nav id="nav">
+    <div class="sect">Now</div>
+    <a href="#/overview" data-tab="overview"><svg viewBox="0 0 16 16"><path d="M2 9h3l2-5 3 9 2-4h2"/></svg>Overview</a>
+    <a href="#/moves" data-tab="moves"><svg viewBox="0 0 16 16"><path d="M2 5h10M9 2l3 3-3 3M14 11H4M7 8l-3 3 3 3"/></svg>Moves<b id="nav-moves"></b></a>
+    <div class="sect">Allocation</div>
+    <a href="#/collectors" data-tab="collectors"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="4"/><rect x="2" y="10" width="12" height="4"/><path d="M4.5 4h.5M4.5 12h.5"/></svg>Collectors</a>
+    <a href="#/targets" data-tab="targets"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.5"/></svg>Targets</a>
+    <a href="#/jobs" data-tab="jobs"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg>Jobs</a>
+    <a href="#/groups" data-tab="groups"><svg viewBox="0 0 16 16"><circle cx="5" cy="5" r="2.5"/><circle cx="11" cy="5" r="2.5"/><circle cx="8" cy="11" r="2.5"/></svg>Same address<b id="nav-groups"></b></a>
+    <div class="sect">Allocator</div>
+    <a href="#/config" data-tab="config"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg>Scrape configs</a>
+  </nav>
+  <div class="foot">Read-only · <a href="#/config">REST API</a></div>
+</aside>
+<div id="page">
+  <header>
+    <h1 id="title">Overview</h1>
+    <span id="ident" class="ident"></span>
+    <div class="right">
+      <span id="updated"></span>
+      <label class="switch"><input type="checkbox" id="auto" checked><span></span>auto-refresh</label>
+      <select id="interval" title="refresh interval">
+        <option value="5">5s</option><option value="15" selected>15s</option><option value="60">60s</option>
+      </select>
+      <button id="refresh" title="refresh now">Refresh</button>
+    </div>
+  </header>
+  <main id="main"><div class="empty">Loading…</div></main>
+</div>
+<noscript><p style="padding:14px">This UI needs JavaScript. The same data is available as JSON under /api/v1/debug/.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>

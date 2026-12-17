@@ -87,6 +87,12 @@ func (k *Watcher) Watch(
 	if err != nil {
 		return err
 	}
+	// Report once after the initial list so an empty collector set still counts as synced.
+	go func() {
+		if cache.WaitForCacheSync(k.close, informer.HasSynced) {
+			notifyFunc(nil)
+		}
+	}()
 
 	informer.Run(k.close)
 	return nil
@@ -135,7 +141,9 @@ func (k *Watcher) runOnCollectors(store cache.Store, fn func(collectors map[stri
 			continue
 		}
 
-		collectorMap[pod.Name] = allocation.NewCollector(pod.Name, pod.Spec.NodeName)
+		c := allocation.NewCollector(pod.Name, pod.Spec.NodeName)
+		c.IP = pod.Status.PodIP
+		collectorMap[pod.Name] = c
 	}
 	k.collectorsDiscovered.Record(context.Background(), int64(len(collectorMap)))
 	fn(collectorMap)
