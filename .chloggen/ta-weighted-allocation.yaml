@@ -1,0 +1,6 @@
+change_type: enhancement
+component: target allocator
+note: Add the `weighted` allocation strategy, which balances targets by the sample counts collectors report, and a read-only debug UI at `/debug/ui/`.
+issues: []
+subtext: |
+  The allocator answers 503 on `/readyz`, `/scrape_configs` and `/jobs/*/targets` until its first allocation is done.

@@ -66,6 +66,14 @@ func newAllocator(log logr.Logger, strategy Strategy) (Allocator, error) {
 		timeToAssign:                  timeToAssign,
 		targetsUnassigned:             targetsUnassigned,
 		targetsRemaining:              targetsRemaining,
+		pollNow:                       make(chan struct{}, 1),
+	}
+	if ls, ok := strategy.(loadAwareStrategy); ok {
+		chAllocator.loadAware = ls
+	}
+	if ws, ok := strategy.(*weightedStrategy); ok {
+		ws.log = log
+		chAllocator.weighted = ws
 	}
 
 	return chAllocator, nil
@@ -95,6 +103,14 @@ type allocator struct {
 	timeToAssign          metric.Float64Histogram
 	targetsUnassigned     metric.Int64Gauge
 	targetsRemaining      *targetsRemainingMetrics
+
+	// loadAware and weighted are set when the strategy tracks load or polls weights.
+	loadAware loadAwareStrategy
+	weighted  *weightedStrategy
+	// pollNow asks the weight loop to poll at once, e.g. when collectors first appear.
+	pollNow chan struct{}
+	// debug feeds the debug UI; guarded by m.
+	debug debugState
 }
 
 // SetTargets accepts a list of targets that will be used to make
@@ -173,10 +189,23 @@ func (a *allocator) SetCollectors(collectors map[string]*Collector) {
 	a.m.Lock()
 	defer a.m.Unlock()
 
+	// A pod recreated under the same name keeps its identity but gets a new IP.
+	for name, c := range collectors {
+		if existing, ok := a.collectors[name]; ok {
+			existing.IP = c.IP
+		}
+	}
+
 	// Check for collector changes
 	collectorsDiff := diff.Maps(a.collectors, collectors)
 	if len(collectorsDiff.Additions()) != 0 || len(collectorsDiff.Removals()) != 0 {
 		a.handleCollectors(collectorsDiff)
+		if a.weighted != nil && len(collectorsDiff.Additions()) != 0 {
+			select {
+			case a.pollNow <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 
@@ -231,9 +260,9 @@ func (a *allocator) handleTargets(diff diff.Changes[target.ItemHash, *target.Ite
 
 	// Check for additions
 	var assignmentErrors []error
-	for k, item := range diff.Additions() {
+	for _, item := range a.placementOrder(diff.Additions()) {
 		// Do nothing if the item is already there
-		_, ok := a.targetItems[k]
+		_, ok := a.targetItems[item.Hash()]
 		if ok {
 			continue
 		}
@@ -274,6 +303,9 @@ func (a *allocator) addTargetToTargetItems(tg *target.Item) error {
 	}
 
 	tg.CollectorName = colOwner.Name
+	if a.loadAware != nil {
+		a.loadAware.onAssign(tg, colOwner.Name)
+	}
 	a.addCollectorTargetItemMapping(tg)
 	a.collectors[colOwner.Name].NumTargets++
 	a.collectors[colOwner.Name].TargetsPerJob[tg.JobName]++
@@ -290,6 +322,9 @@ func (a *allocator) unassignTargetItem(item *target.Item) {
 	c, ok := a.collectors[collectorName]
 	if !ok {
 		return
+	}
+	if a.loadAware != nil {
+		a.loadAware.onUnassign(item, collectorName)
 	}
 	c.NumTargets--
 	c.TargetsPerJob[item.JobName]--
@@ -340,13 +375,16 @@ func (a *allocator) addCollectorTargetItemMapping(tg *target.Item) {
 // Any removals are removed from the allocator's collectors. New collectors are added to the allocator's collector map.
 // Finally, update all targets' collector assignments.
 func (a *allocator) handleCollectors(diff diff.Changes[string, *Collector]) {
+	defer a.recordCollectorChange(a.assignments(), diff)
 	// Clear removed collectors
 	for _, k := range diff.Removals() {
 		a.removeCollector(k)
 	}
 	// Insert the new collectors
 	for _, i := range diff.Additions() {
-		a.collectors[i.Name] = NewCollector(i.Name, i.NodeName)
+		c := NewCollector(i.Name, i.NodeName)
+		c.IP = i.IP
+		a.collectors[i.Name] = c
 	}
 
 	// Set collectors on the strategy
@@ -354,7 +392,7 @@ func (a *allocator) handleCollectors(diff diff.Changes[string, *Collector]) {
 
 	// Re-Allocate all targets
 	var assignmentErrors []error
-	for _, item := range a.targetItems {
+	for _, item := range a.placementOrder(a.targetItems) {
 		err := a.addTargetToTargetItems(item)
 		if err != nil {
 			assignmentErrors = append(assignmentErrors, err)
@@ -368,6 +406,19 @@ func (a *allocator) handleCollectors(diff diff.Changes[string, *Collector]) {
 		a.log.Info("Could not assign targets for some jobs", "targets", unassignedTargets, "error", err)
 		a.targetsUnassigned.Record(context.Background(), int64(unassignedTargets))
 	}
+}
+
+// placementOrder returns the items in the order the strategy wants them placed. Strategies without
+// a preference get map order, which costs nothing.
+func (a *allocator) placementOrder(items map[target.ItemHash]*target.Item) []*target.Item {
+	out := make([]*target.Item, 0, len(items))
+	for _, item := range items {
+		out = append(out, item)
+	}
+	if a.loadAware != nil {
+		a.loadAware.sortForPlacement(out)
+	}
+	return out
 }
 
 const minChunkSize = 100 // for small target counts, it's not worth it to spawn a lot of goroutines

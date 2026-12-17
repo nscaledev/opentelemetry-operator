@@ -1404,3 +1404,42 @@ kube_config_file_path: "` + kubeConfigPath + `"
 		}
 	})
 }
+
+func TestLoadWeightedConfig(t *testing.T) {
+	tempDir := t.TempDir()
+	configContent := `
+collector_namespace: default
+config:
+  scrape_configs:
+    - job_name: prometheus
+allocation_strategy: weighted
+weighted:
+  weights_port: 8429
+  weights_path: /api/v1/allocator/weights
+  poll_interval: 60s
+  rebalance_threshold: 0.2
+  max_moves_per_interval: 5
+  min_move_interval: 10m
+`
+	configPath := filepath.Join(tempDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
+
+	cfg := CreateDefaultConfig()
+	require.NoError(t, LoadFromFile(configPath, &cfg))
+	assert.Equal(t, "weighted", cfg.AllocationStrategy)
+	assert.Equal(t, WeightedConfig{
+		WeightsPort:         8429,
+		WeightsPath:         "/api/v1/allocator/weights",
+		PollInterval:        time.Minute,
+		RebalanceThreshold:  0.2,
+		MaxMovesPerInterval: 5,
+		MinMoveInterval:     10 * time.Minute,
+	}, cfg.Weighted)
+	require.NoError(t, ValidateConfig(&cfg))
+
+	cfg.Weighted.WeightsPath = "no-slash"
+	assert.ErrorContains(t, ValidateConfig(&cfg), "weights_path")
+	cfg.Weighted.WeightsPath = ""
+	cfg.Weighted.RebalanceThreshold = -1
+	assert.ErrorContains(t, ValidateConfig(&cfg), "rebalance_threshold")
+}

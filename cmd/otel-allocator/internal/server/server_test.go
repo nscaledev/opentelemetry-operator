@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,7 +100,7 @@ func TestServer_TargetsHandler(t *testing.T) {
 				items: []*targetJSON{
 					{
 						TargetURL: []string{"test-url"},
-						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value"}),
+						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value"}, labels.Label{Name: TargetIDLabel, Value: baseTargetItem.Hash().String()}),
 					},
 				},
 			},
@@ -119,7 +120,7 @@ func TestServer_TargetsHandler(t *testing.T) {
 				items: []*targetJSON{
 					{
 						TargetURL: []string{"test-url"},
-						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value"}),
+						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value"}, labels.Label{Name: TargetIDLabel, Value: baseTargetItem.Hash().String()}),
 					},
 				},
 			},
@@ -139,11 +140,11 @@ func TestServer_TargetsHandler(t *testing.T) {
 				items: []*targetJSON{
 					{
 						TargetURL: []string{"test-url"},
-						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value"}),
+						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value"}, labels.Label{Name: TargetIDLabel, Value: baseTargetItem.Hash().String()}),
 					},
 					{
 						TargetURL: []string{"test-url2"},
-						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value2"}),
+						Labels:    labels.New(labels.Label{Name: "test_label", Value: "test-value2"}, labels.Label{Name: TargetIDLabel, Value: testJobTargetItemTwo.Hash().String()}),
 					},
 				},
 			},
@@ -677,7 +678,7 @@ func TestServer_JobsHandler_HTML(t *testing.T) {
 				"test-collector2": {Name: "test-collector2"},
 			})
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/jobs", http.NoBody)
-			request.Header.Set("Accept", "text/html")
+			// Without a browser Accept header: browsers are redirected to the debug UI (ui_test.go).
 			w := httptest.NewRecorder()
 
 			s.server.Handler.ServeHTTP(w, request)
@@ -747,7 +748,7 @@ func TestServer_JobHandler_HTML(t *testing.T) {
 			})
 			tt.args.allocator.SetTargets(tt.args.cMap)
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/debug/job?job_id=%s", tt.args.job), http.NoBody)
-			request.Header.Set("Accept", "text/html")
+			// Without a browser Accept header: browsers are redirected to the debug UI (ui_test.go).
 			w := httptest.NewRecorder()
 
 			s.server.Handler.ServeHTTP(w, request)
@@ -805,7 +806,7 @@ func TestServer_IndexHandler(t *testing.T) {
 			})
 			tc.allocator.SetTargets(tc.targetItems)
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
-			request.Header.Set("Accept", "text/html")
+			// Without a browser Accept header: browsers are redirected to the debug UI (ui_test.go).
 			w := httptest.NewRecorder()
 
 			s.server.Handler.ServeHTTP(w, request)
@@ -863,7 +864,7 @@ func TestServer_TargetsHTMLHandler(t *testing.T) {
 			})
 			tc.allocator.SetTargets(tc.targetItems)
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/targets", http.NoBody)
-			request.Header.Set("Accept", "text/html")
+			// Without a browser Accept header: browsers are redirected to the debug UI (ui_test.go).
 			w := httptest.NewRecorder()
 
 			s.server.Handler.ServeHTTP(w, request)
@@ -950,7 +951,7 @@ func TestServer_CollectorHandler(t *testing.T) {
 			})
 			tc.allocator.SetTargets(tc.targetItems)
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/collector", http.NoBody)
-			request.Header.Set("Accept", "text/html")
+			// Without a browser Accept header: browsers are redirected to the debug UI (ui_test.go).
 			request.URL.RawQuery = "collector_id=" + tc.collectorId
 			w := httptest.NewRecorder()
 
@@ -1016,7 +1017,7 @@ func TestServer_TargetHTMLHandler(t *testing.T) {
 			})
 			tc.allocator.SetTargets(tc.targetItems)
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/target", http.NoBody)
-			request.Header.Set("Accept", "text/html")
+			// Without a browser Accept header: browsers are redirected to the debug UI (ui_test.go).
 			request.URL.RawQuery = "target_hash=" + tc.targetHash.String()
 			w := httptest.NewRecorder()
 
@@ -1342,7 +1343,7 @@ func TestServer_JobHTMLHandlerMissingJobID(t *testing.T) {
 
 	// No job_id query param
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/job", http.NoBody)
-	request.Header.Set("Accept", "text/html")
+	// Without a browser Accept header: browsers are redirected to the debug UI (ui_test.go).
 	w := httptest.NewRecorder()
 
 	s.server.Handler.ServeHTTP(w, request)
@@ -1419,4 +1420,95 @@ func TestServer_MetricsHandler(t *testing.T) {
 	wd := httptest.NewRecorder()
 	sd.server.Handler.ServeHTTP(wd, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody))
 	require.Equal(t, http.StatusOK, wd.Code)
+}
+
+func TestServer_TargetIDLabel(t *testing.T) {
+	alloc, err := allocation.New("consistent-hashing", logger)
+	require.NoError(t, err)
+	s, err := NewServer(logger, alloc, "")
+	require.NoError(t, err)
+	alloc.SetCollectors(map[string]*allocation.Collector{"test-collector": {Name: "test-collector"}})
+	alloc.SetTargets([]*target.Item{baseTargetItem})
+
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/jobs/test-job/targets?collector_id=test-collector", http.NoBody)
+	w := httptest.NewRecorder()
+	s.server.Handler.ServeHTTP(w, request)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var items []*targetJSON
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &items))
+	require.Len(t, items, 1)
+	assert.Equal(t, baseTargetItem.Hash().String(), items[0].Labels.Get(TargetIDLabel))
+	assert.Equal(t, "test-value", items[0].Labels.Get("test_label"))
+	// The served label doesn't leak into the stored target or its identity.
+	stored := alloc.TargetItems()[baseTargetItem.Hash()]
+	assert.Empty(t, stored.Labels.Get(TargetIDLabel))
+	assert.Equal(t, baseTargetItem.Hash(), target.HashLabels(items[0].Labels, "test-job"))
+}
+
+func TestServer_StartupGate(t *testing.T) {
+	get := func(s *Server, path string) int {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		w := httptest.NewRecorder()
+		s.server.Handler.ServeHTTP(w, request)
+		return w.Code
+	}
+	scrapeConfigs := map[string]*promconfig.ScrapeConfig{"test-job": {JobName: "test-job"}}
+	paths := []string{"/readyz", "/scrape_configs", "/jobs/test-job/targets", "/jobs/test-job/targets?collector_id=test-collector"}
+
+	t.Run("not ready until targets and collectors synced", func(t *testing.T) {
+		alloc, err := allocation.New("least-weighted", logger)
+		require.NoError(t, err)
+		s, err := NewServer(logger, alloc, "", WithStartupGate())
+		require.NoError(t, err)
+		require.NoError(t, s.UpdateScrapeConfigResponse(scrapeConfigs))
+
+		for _, p := range paths {
+			assert.Equal(t, http.StatusServiceUnavailable, get(s, p), p)
+		}
+		alloc.SetCollectors(map[string]*allocation.Collector{"test-collector": {Name: "test-collector"}})
+		s.MarkCollectorsSynced()
+		for _, p := range paths {
+			assert.Equal(t, http.StatusServiceUnavailable, get(s, p), p)
+		}
+		alloc.SetTargets([]*target.Item{baseTargetItem})
+		s.MarkTargetsSynced()
+		for _, p := range paths {
+			assert.Equal(t, http.StatusOK, get(s, p), p)
+		}
+		assert.Equal(t, http.StatusOK, get(s, "/livez"))
+	})
+
+	t.Run("no jobs needs only collectors", func(t *testing.T) {
+		s, err := NewServer(logger, &mockAllocator{}, "", WithStartupGate())
+		require.NoError(t, err)
+		require.NoError(t, s.UpdateScrapeConfigResponse(map[string]*promconfig.ScrapeConfig{}))
+		assert.Equal(t, http.StatusServiceUnavailable, get(s, "/readyz"))
+		s.MarkCollectorsSynced()
+		assert.Equal(t, http.StatusOK, get(s, "/readyz"))
+	})
+
+	t.Run("waits for the ready check", func(t *testing.T) {
+		var ok atomic.Bool
+		s, err := NewServer(logger, &mockAllocator{}, "", WithStartupGate(), WithReadyCheck(ok.Load))
+		require.NoError(t, err)
+		require.NoError(t, s.UpdateScrapeConfigResponse(scrapeConfigs))
+		s.MarkCollectorsSynced()
+		s.MarkTargetsSynced()
+		for _, p := range paths {
+			assert.Equal(t, http.StatusServiceUnavailable, get(s, p), p)
+		}
+		ok.Store(true)
+		for _, p := range paths {
+			assert.Equal(t, http.StatusOK, get(s, p), p)
+		}
+	})
+
+	t.Run("without the gate behavior is unchanged", func(t *testing.T) {
+		s, err := NewServer(logger, &mockAllocator{}, "")
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, get(s, "/jobs/test-job/targets?collector_id=x"))
+		require.NoError(t, s.UpdateScrapeConfigResponse(scrapeConfigs))
+		assert.Equal(t, http.StatusOK, get(s, "/readyz"))
+	})
 }

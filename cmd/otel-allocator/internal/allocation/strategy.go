@@ -25,6 +25,7 @@ func strategyBuilders() map[string]strategyBuilder {
 		leastWeightedStrategyName:     func(StrategyConfig) (Strategy, error) { return newleastWeightedStrategy(), nil },
 		consistentHashingStrategyName: func(StrategyConfig) (Strategy, error) { return newConsistentHashingStrategy(), nil },
 		perNodeStrategyName:           buildPerNodeStrategy,
+		weightedStrategyName:          func(config StrategyConfig) (Strategy, error) { return newWeightedStrategy(config.Weighted) },
 	}
 }
 
@@ -60,6 +61,7 @@ type StrategyConfig struct {
 	ConsistentHashing ConsistentHashingStrategyConfig
 	LeastWeighted     LeastWeightedStrategyConfig
 	PerNode           PerNodeStrategyConfig
+	Weighted          WeightedStrategyConfig
 }
 
 // ConsistentHashingStrategyConfig holds the configuration options for the consistent-hashing strategy.
@@ -134,8 +136,10 @@ var _ consistent.Member = Collector{}
 // This struct will be parsed into endpoint with Collector and jobs info.
 // This struct can be extended with information like annotations and labels in the future.
 type Collector struct {
-	Name          string
-	NodeName      string
+	Name     string
+	NodeName string
+	// IP is the pod IP, used by the weighted strategy to poll the collector.
+	IP            string
 	NumTargets    int
 	TargetsPerJob map[string]int
 }
