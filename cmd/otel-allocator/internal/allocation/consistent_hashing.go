@@ -53,11 +53,9 @@ func (s *consistentHashingStrategy) GetCollectorForTarget(collectors map[string]
 	// sharing a host:port but distinguished by any other label - a static
 	// `shard` label, __param_*, or metrics path - spread across collectors.
 	//
-	// __scheme__/__metrics_path__/__param_* are only visible here when a
-	// relabel_config writes them explicitly; ScrapeConfig-level metricsPath/
-	// params/scheme fields are merged by Prometheus's own scrape manager and
-	// never reach the allocator's labels at all, so this key can't spread
-	// targets whose only differentiator is one of those config-level fields.
+	// With filter_strategy relabel-config, ScrapeConfig-level scheme/
+	// metricsPath/params are seeded into the labels (upstream v0.157), so
+	// they distinguish targets too; with other strategies they don't.
 	//
 	// Labels promoted from SD metadata via relabeling (e.g. netbox_rack) are
 	// NOT excluded, unlike __meta_*-prefixed labels: if such a value can

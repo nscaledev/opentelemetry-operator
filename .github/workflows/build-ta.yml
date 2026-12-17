@@ -2,8 +2,8 @@ name: build-target-allocator
 
 on:
   push:
-    branches:
-      - ta-identity-hashing
+    tags:
+      - 'v*-identity-hash*'
   workflow_dispatch:
 
 permissions:
@@ -31,9 +31,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Image tag = git tag without the leading v (v0.165.0-identity-hash -> 0.165.0-identity-hash).
+      - id: tag
+        run: echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/build-push-action@v6
         with:
           context: cmd/otel-allocator
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/yonatan-ess/target-allocator:0.156.0-identity-hash-r2
+          tags: ghcr.io/yonatan-ess/target-allocator:${{ steps.tag.outputs.tag }}
