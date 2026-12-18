@@ -300,3 +300,35 @@ func TestItemHashReturnsConstructorHash(t *testing.T) {
 	assert.Equal(t, HashLabels(ls, "job"), h1)
 	assert.NotZero(t, h1)
 }
+
+func TestPlacementKey(t *testing.T) {
+	base := map[string]string{"__address__": "10.0.0.1:9100", "__metrics_path__": "/metrics", "job": "svc", "instance": "10.0.0.1:9100"}
+	with := func(extra map[string]string) labels.Labels {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return labels.FromMap(m)
+	}
+	key := PlacementKeyLabels(with(nil), "job-a")
+	assert.Equal(t, key, PlacementKeyLabels(with(nil), "job-b"), "job name is not part of the key")
+	assert.Equal(t, key, PlacementKeyLabels(with(map[string]string{"__meta_kubernetes_pod_name": "p", "__scrape_interval__": "15s", "__tmp_x": "y"}), "job-b"), "labels outside the URL and final labels are ignored")
+	assert.NotEqual(t, key, PlacementKeyLabels(with(map[string]string{"__metrics_path__": "/other"}), "job-a"))
+	assert.NotEqual(t, key, PlacementKeyLabels(with(map[string]string{"team": "x"}), "job-a"))
+	assert.NotEqual(t, HashLabels(with(nil), "job-a"), HashLabels(with(nil), "job-b"), "item hashes stay per job")
+
+	// Without a job label Prometheus uses the job name, so the scrapes differ.
+	noJob := labels.FromMap(map[string]string{"__address__": "10.0.0.1:9100"})
+	assert.NotEqual(t, PlacementKeyLabels(noJob, "job-a"), PlacementKeyLabels(noJob, "job-b"))
+
+	// Label order in the builder does not matter.
+	b1 := labels.NewBuilder(labels.EmptyLabels()).Set("a", "1").Set("b", "2")
+	b2 := labels.NewBuilder(labels.EmptyLabels()).Set("b", "2").Set("a", "1")
+	assert.Equal(t, PlacementKeyFromBuilder(b1, "j"), PlacementKeyFromBuilder(b2, "j"))
+
+	item := NewItem("job-a", "url", with(nil), "", HashLabels(with(nil), "job-a"))
+	assert.Equal(t, item.Hash(), item.PlacementKey(), "items without a key are their own group")
+}

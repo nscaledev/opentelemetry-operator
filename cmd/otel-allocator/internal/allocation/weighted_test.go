@@ -608,3 +608,208 @@ func TestWeighted_Simulation(t *testing.T) {
 		})
 	}
 }
+
+// makeCopies returns, per scrape, one target per job with identical final labels.
+func makeCopies(n int, jobs ...string) [][]*target.Item {
+	groups := make([][]*target.Item, 0, n)
+	for i := range n {
+		addr := fmt.Sprintf("10.2.%d.%d:9100", i/250, i%250)
+		// The job label set by relabeling is the same in both jobs, as with two monitors of one service.
+		ls := labels.FromMap(map[string]string{"__address__": addr, "job": "svc", "instance": addr})
+		var g []*target.Item
+		for _, job := range jobs {
+			g = append(g, target.NewItemWithPlacementKey(job, addr, ls, "", target.HashLabels(ls, job), target.PlacementKeyLabels(ls, job)))
+		}
+		groups = append(groups, g)
+	}
+	return groups
+}
+
+func flatten(groups [][]*target.Item) []*target.Item {
+	var out []*target.Item
+	for _, g := range groups {
+		out = append(out, g...)
+	}
+	return out
+}
+
+// requireColocated checks every group sits on one collector and returns the owners.
+func requireColocated(t *testing.T, a *allocator, groups [][]*target.Item) []string {
+	t.Helper()
+	cur := assignment(a)
+	owners := make([]string, len(groups))
+	for i, g := range groups {
+		owners[i] = cur[g[0].Hash()]
+		require.NotEmpty(t, owners[i])
+		for _, item := range g[1:] {
+			require.Equal(t, owners[i], cur[item.Hash()], "group %d is split", i)
+		}
+	}
+	return owners
+}
+
+// dedupWeights reports a weight only for each group's first copy, like a collector that skips duplicates.
+func dedupWeights(f *simFetcher, groups [][]*target.Item, w func(i int) int64) {
+	for i, g := range groups {
+		f.weights[g[0].Hash()] = w(i)
+	}
+}
+
+func TestWeighted_GroupFirstPlacement(t *testing.T) {
+	a, _, _, _ := newWeightedTest(t, WeightedStrategyConfig{})
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	groups := makeCopies(60, "job-a", "job-b")
+	a.SetTargets(flatten(groups))
+	owners := requireColocated(t, a, groups)
+	used := map[string]int{}
+	for _, o := range owners {
+		used[o]++
+	}
+	assert.Len(t, used, 3, "groups still spread over collectors")
+
+	// Copies added later join their group.
+	third := makeCopies(60, "job-c")
+	for i := range groups {
+		groups[i] = append(groups[i], third[i][0])
+	}
+	a.SetTargets(flatten(groups))
+	requireColocated(t, a, groups)
+}
+
+func TestWeighted_GroupObservedSplitConverges(t *testing.T) {
+	a, s, _, clock := newWeightedTest(t, WeightedStrategyConfig{})
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	groups := makeCopies(12, "job-a", "job-b")
+	a.SetTargets(flatten(groups))
+	// As after an allocator restart: copies are scraped on two different collectors.
+	type obs struct {
+		collector string
+		samples   int64
+	}
+	actual := map[target.ItemHash]obs{}
+	want := make([]string, len(groups))
+	for i, g := range groups {
+		ca, cb := fmt.Sprintf("collector-%d", i%3), fmt.Sprintf("collector-%d", (i+1)%3)
+		wa, wb := int64(500), int64(100)
+		if i%2 == 1 {
+			wa, wb = wb, wa
+		}
+		actual[g[0].Hash()] = obs{ca, wa}
+		actual[g[1].Hash()] = obs{cb, wb}
+		want[i] = ca
+		if wb > wa {
+			want[i] = cb
+		}
+	}
+	s.fetcher = fetcherFunc(func(collector string) ([]reportedTarget, error) {
+		var out []reportedTarget
+		for h, o := range actual {
+			if o.collector == collector {
+				out = append(out, reportedTarget{ID: h.String(), Samples: o.samples, Up: true})
+			}
+		}
+		return out, nil
+	})
+	poll(a, clock, time.Minute)
+	assert.Equal(t, want, requireColocated(t, a, groups), "each group goes to the owner of its heaviest copy")
+}
+
+func TestWeighted_RebalanceNeverSplitsGroups(t *testing.T) {
+	a, s, f, clock := newWeightedTest(t, WeightedStrategyConfig{MaxMovesPerInterval: 1})
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	groups := makeCopies(30, "job-a", "job-b")
+	a.SetTargets(flatten(groups))
+	heavyOn := assignment(a)[groups[0][0].Hash()]
+	dedupWeights(f, groups, func(i int) int64 {
+		if assignment(a)[groups[i][0].Hash()] == heavyOn {
+			return 5000
+		}
+		return 100
+	})
+	group := map[target.ItemHash]int{}
+	for i, g := range groups {
+		for _, item := range g {
+			group[item.Hash()] = i
+		}
+	}
+	total := 0
+	for range 20 {
+		moved := poll(a, clock, DefaultMinMoveInterval)
+		total += len(moved)
+		requireColocated(t, a, groups)
+		movedGroups := map[int]bool{}
+		for _, h := range moved {
+			movedGroups[group[h]] = true
+		}
+		assert.LessOrEqual(t, len(movedGroups), 1, "the move budget counts a group once")
+	}
+	assert.Positive(t, total, "the skew is rebalanced")
+
+	// Each group counts once, at the weight its scraped copy reports.
+	var want int64
+	for _, w := range f.weights {
+		want += w
+	}
+	var got int64
+	for _, l := range s.loads {
+		got += l
+	}
+	assert.Equal(t, want, got)
+	w, known := s.weightOf(groups[0][1])
+	assert.True(t, known, "an unreported copy takes its group's weight")
+	assert.Equal(t, f.weights[groups[0][0].Hash()], w)
+}
+
+func TestWeighted_GroupCollectorRemoved(t *testing.T) {
+	a, _, f, clock := newWeightedTest(t, WeightedStrategyConfig{})
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	groups := makeCopies(30, "job-a", "job-b")
+	a.SetTargets(flatten(groups))
+	dedupWeights(f, groups, func(i int) int64 { return int64(100 + i*10) })
+	poll(a, clock, time.Minute)
+
+	removed := requireColocated(t, a, groups)[0]
+	cols := withIPs(MakeNCollectors(3, 0))
+	delete(cols, removed)
+	a.SetCollectors(cols)
+	for _, o := range requireColocated(t, a, groups) {
+		assert.NotEqual(t, removed, o)
+	}
+	// And after a collector comes back, rebalancing keeps groups whole.
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	for range 10 {
+		poll(a, clock, DefaultMinMoveInterval)
+		requireColocated(t, a, groups)
+	}
+	assert.Positive(t, a.Collectors()[removed].NumTargets)
+}
+
+func TestWeighted_GroupJobListsKeepTheirCopy(t *testing.T) {
+	a, _, _, _ := newWeightedTest(t, WeightedStrategyConfig{})
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	groups := makeCopies(20, "job-a", "job-b")
+	a.SetTargets(flatten(groups))
+	owners := requireColocated(t, a, groups)
+	for i, g := range groups {
+		for _, item := range g {
+			listed := a.GetTargetsForCollectorAndJob(owners[i], item.JobName)
+			assert.Contains(t, listed, item)
+			for _, other := range listed {
+				assert.Equal(t, item.JobName, other.JobName)
+			}
+		}
+	}
+}
+
+func TestWeighted_GroupDebugCountsOnce(t *testing.T) {
+	a, _, f, clock := newWeightedTest(t, WeightedStrategyConfig{})
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	groups := makeCopies(20, "job-a", "job-b")
+	a.SetTargets(flatten(groups))
+	dedupWeights(f, groups, func(int) int64 { return 100 })
+	poll(a, clock, time.Minute)
+	snap := Debug(a)
+	assert.Equal(t, 20, snap.Weighted.Groups)
+	assert.Equal(t, int64(2000), snap.Weighted.TotalWeight, "a group counts once")
+	assert.Equal(t, 0, snap.Weighted.Unknown)
+}

@@ -53,10 +53,20 @@ type Item struct {
 	Labels        labels.Labels
 	CollectorName string
 	hash          ItemHash
+	placementKey  ItemHash
 }
 
 func (t *Item) Hash() ItemHash {
 	return t.hash
+}
+
+// PlacementKey identifies the scrape across jobs: items of different jobs with the same key are the
+// same scrape. It falls back to Hash when the item was created without one.
+func (t *Item) PlacementKey() ItemHash {
+	if t.placementKey == 0 {
+		return t.hash
+	}
+	return t.placementKey
 }
 
 // HashLabels computes the item hash for a fully materialized label set and job name.
@@ -88,6 +98,48 @@ func HashFromBuilder(builder *labels.Builder, jobName string) ItemHash {
 	result := hash.Sum64()
 	hasherPool.Put(hash)
 	return ItemHash(result)
+}
+
+// PlacementKeyLabels computes the placement key for a fully materialized label set and job name.
+func PlacementKeyLabels(ls labels.Labels, jobName string) ItemHash {
+	return PlacementKeyFromBuilder(labels.NewBuilder(ls), jobName)
+}
+
+// PlacementKeyFromBuilder hashes the scrape URL labels and the labels Prometheus keeps after
+// relabeling, without the job name, so the same scrape in two jobs gets the same key.
+// It ignores label order, since jobs with different relabel rules can add labels in a different order.
+func PlacementKeyFromBuilder(builder *labels.Builder, jobName string) ItemHash {
+	hash := hasherPool.Get().(*xxhash.Digest)
+	var sum uint64
+	hasJob := false
+	add := func(name, value string) {
+		hash.Reset()
+		_, _ = hash.WriteString(name)
+		_, _ = hash.Write(seps)
+		_, _ = hash.WriteString(value)
+		sum += hash.Sum64()
+	}
+	builder.Range(func(l labels.Label) {
+		if !placementLabel(l.Name) {
+			return
+		}
+		hasJob = hasJob || l.Name == model.JobLabel
+		add(l.Name, l.Value)
+	})
+	// Prometheus sets job to the job name when relabeling did not set it.
+	if !hasJob {
+		add(model.JobLabel, jobName)
+	}
+	hasherPool.Put(hash)
+	return ItemHash(sum)
+}
+
+// placementLabel reports whether a label is part of the scrape URL or of the final scraped labels.
+func placementLabel(name string) bool {
+	if !strings.HasPrefix(name, model.ReservedLabelPrefix) {
+		return true
+	}
+	return name == model.AddressLabel || name == model.SchemeLabel || name == model.MetricsPathLabel || strings.HasPrefix(name, model.ParamLabelPrefix)
 }
 
 func (t *Item) GetNodeName() string {
@@ -123,11 +175,17 @@ func (t *Item) GetNamespace() string {
 // INVARIANTS:
 // * Item fields must not be modified after creation.
 func NewItem(jobName, targetURL string, itemLabels labels.Labels, collectorName string, hash ItemHash) *Item {
+	return NewItemWithPlacementKey(jobName, targetURL, itemLabels, collectorName, hash, 0)
+}
+
+// NewItemWithPlacementKey is NewItem with a placement key (see PlacementKeyFromBuilder).
+func NewItemWithPlacementKey(jobName, targetURL string, itemLabels labels.Labels, collectorName string, hash, placementKey ItemHash) *Item {
 	return &Item{
 		JobName:       jobName,
 		TargetURL:     targetURL,
 		Labels:        itemLabels,
 		CollectorName: collectorName,
 		hash:          hash,
+		placementKey:  placementKey,
 	}
 }

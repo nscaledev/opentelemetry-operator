@@ -326,8 +326,9 @@ func (m *Discoverer) processTargetGroups(jobName string, groups []*targetgroup.G
 				}
 			}
 			hash := HashFromBuilder(relabelBuilder, jobName)
+			key := PlacementKeyFromBuilder(relabelBuilder, jobName)
 
-			targets = append(targets, NewItem(jobName, string(t[model.AddressLabel]), itemLabels, "", hash))
+			targets = append(targets, NewItemWithPlacementKey(jobName, string(t[model.AddressLabel]), itemLabels, "", hash, key))
 		}
 	}
 	m.targetsDiscovered.Record(context.Background(), count, metric.WithAttributes(attribute.String("job.name", jobName)))

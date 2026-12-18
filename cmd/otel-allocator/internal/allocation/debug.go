@@ -28,6 +28,8 @@ type DebugTarget struct {
 	URL       string
 	Labels    labels.Labels
 	Collector string
+	// Group is the placement key; targets sharing it count once in a collector's load.
+	Group target.ItemHash
 	// Weight is zero when WeightState is WeightNotMeasured.
 	Weight      int64
 	WeightState string
@@ -73,6 +75,8 @@ type WeightedDebug struct {
 	FairShare    float64
 	TotalWeight  int64
 	Unknown      int
+	// Groups is the number of placement groups with more than one target.
+	Groups int
 }
 
 // DebugSnapshot is a consistent copy of the allocator state, taken under its lock and safe to read without it.
@@ -136,14 +140,18 @@ func (a *allocator) copyState() DebugSnapshot {
 		}
 		snap.Collectors = append(snap.Collectors, dc)
 	}
+	members := map[target.ItemHash]int{}
 	for h, item := range a.targetItems {
 		dt := DebugTarget{Hash: h, Job: item.JobName, URL: item.TargetURL, Labels: item.Labels, Collector: item.CollectorName, WeightState: WeightNotMeasured}
 		if ws != nil {
+			key := item.PlacementKey()
+			dt.Group = key
+			members[key]++
 			w, known := ws.weightOf(item)
 			dt.Weight = w
 			if known {
 				dt.WeightState = WeightMeasured
-				hist := ws.history[h]
+				hist := ws.history[key]
 				dt.History = make([]int64, 0, hist.n)
 				for i := range hist.n {
 					dt.History = append(dt.History, hist.values[(hist.next-hist.n+i+weightHistoryLen)%weightHistoryLen])
@@ -153,7 +161,7 @@ func (a *allocator) copyState() DebugSnapshot {
 				dt.EstimateSource = ws.estimateSource(item)
 			}
 			dt.ObservedBy = ws.observedOwner[h]
-			dt.LastMoved = ws.lastMoved[h]
+			dt.LastMoved = ws.lastMoved[key]
 		}
 		snap.Targets = append(snap.Targets, dt)
 	}
@@ -171,6 +179,11 @@ func (a *allocator) copyState() DebugSnapshot {
 			PollFailed:   a.debug.poll.failed,
 			GlobalMedian: ws.globalMedian,
 			JobMedian:    maps.Clone(ws.jobMedian),
+		}
+		for _, n := range members {
+			if n > 1 {
+				snap.Weighted.Groups++
+			}
 		}
 	}
 	return snap
@@ -195,9 +208,13 @@ func (snap *DebugSnapshot) finish() {
 		idx[c.Name] = i
 	}
 	heaviest := make([]int64, len(snap.Collectors))
-	var weights []int64
-	var total int64
 	unknown := 0
+	type slot struct {
+		group     target.ItemHash
+		collector int
+	}
+	// A group counts once per collector, at its heaviest member's weight.
+	groupW := map[slot]int64{}
 	for _, t := range snap.Targets {
 		i, ok := idx[t.Collector]
 		if !ok {
@@ -208,13 +225,19 @@ func (snap *DebugSnapshot) finish() {
 		if snap.Weighted == nil {
 			continue
 		}
-		c.Load += t.Weight
-		heaviest[i] = max(heaviest[i], t.Weight)
-		weights = append(weights, t.Weight)
-		total += t.Weight
+		k := slot{t.Group, i}
+		groupW[k] = max(groupW[k], t.Weight)
 		if t.WeightState != WeightMeasured {
 			unknown++
 		}
+	}
+	var weights []int64
+	var total int64
+	for k, w := range groupW {
+		snap.Collectors[k.collector].Load += w
+		heaviest[k.collector] = max(heaviest[k.collector], w)
+		weights = append(weights, w)
+		total += w
 	}
 	if snap.Weighted == nil || len(snap.Collectors) == 0 || total == 0 {
 		return
