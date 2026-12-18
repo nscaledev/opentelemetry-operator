@@ -618,7 +618,7 @@ func makeCopies(n int, jobs ...string) [][]*target.Item {
 		ls := labels.FromMap(map[string]string{"__address__": addr, "job": "svc", "instance": addr})
 		var g []*target.Item
 		for _, job := range jobs {
-			g = append(g, target.NewItemWithPlacementKey(job, addr, ls, "", target.HashLabels(ls, job), target.PlacementKeyLabels(ls, job)))
+			g = append(g, target.NewItemWithPlacementKey(job, addr, ls, "", target.HashLabels(ls, job), target.PlacementKeyLabels(ls)))
 		}
 		groups = append(groups, g)
 	}

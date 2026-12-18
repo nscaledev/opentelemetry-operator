@@ -100,18 +100,18 @@ func HashFromBuilder(builder *labels.Builder, jobName string) ItemHash {
 	return ItemHash(result)
 }
 
-// PlacementKeyLabels computes the placement key for a fully materialized label set and job name.
-func PlacementKeyLabels(ls labels.Labels, jobName string) ItemHash {
-	return PlacementKeyFromBuilder(labels.NewBuilder(ls), jobName)
+// PlacementKeyLabels computes the placement key for a fully materialized label set.
+func PlacementKeyLabels(ls labels.Labels) ItemHash {
+	return PlacementKeyFromBuilder(labels.NewBuilder(ls))
 }
 
 // PlacementKeyFromBuilder hashes the scrape URL labels and the labels Prometheus keeps after
 // relabeling, without the job name, so the same scrape in two jobs gets the same key.
 // It ignores label order, since jobs with different relabel rules can add labels in a different order.
-func PlacementKeyFromBuilder(builder *labels.Builder, jobName string) ItemHash {
+func PlacementKeyFromBuilder(builder *labels.Builder) ItemHash {
 	hash := hasherPool.Get().(*xxhash.Digest)
 	var sum uint64
-	hasJob, hasInstance := false, false
+	hasInstance := false
 	address := ""
 	add := func(name, value string) {
 		hash.Reset()
@@ -124,17 +124,12 @@ func PlacementKeyFromBuilder(builder *labels.Builder, jobName string) ItemHash {
 		if !placementLabel(l.Name) {
 			return
 		}
-		hasJob = hasJob || l.Name == model.JobLabel
 		hasInstance = hasInstance || l.Name == model.InstanceLabel
 		if l.Name == model.AddressLabel {
 			address = l.Value
 		}
 		add(l.Name, l.Value)
 	})
-	// Prometheus sets job to the job name when relabeling did not set it.
-	if !hasJob {
-		add(model.JobLabel, jobName)
-	}
 	// Prometheus sets instance to the address when relabeling did not set it.
 	if !hasInstance && address != "" {
 		add(model.InstanceLabel, address)
