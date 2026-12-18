@@ -111,7 +111,8 @@ func PlacementKeyLabels(ls labels.Labels, jobName string) ItemHash {
 func PlacementKeyFromBuilder(builder *labels.Builder, jobName string) ItemHash {
 	hash := hasherPool.Get().(*xxhash.Digest)
 	var sum uint64
-	hasJob := false
+	hasJob, hasInstance := false, false
+	address := ""
 	add := func(name, value string) {
 		hash.Reset()
 		_, _ = hash.WriteString(name)
@@ -124,11 +125,19 @@ func PlacementKeyFromBuilder(builder *labels.Builder, jobName string) ItemHash {
 			return
 		}
 		hasJob = hasJob || l.Name == model.JobLabel
+		hasInstance = hasInstance || l.Name == model.InstanceLabel
+		if l.Name == model.AddressLabel {
+			address = l.Value
+		}
 		add(l.Name, l.Value)
 	})
 	// Prometheus sets job to the job name when relabeling did not set it.
 	if !hasJob {
 		add(model.JobLabel, jobName)
+	}
+	// Prometheus sets instance to the address when relabeling did not set it.
+	if !hasInstance && address != "" {
+		add(model.InstanceLabel, address)
 	}
 	hasherPool.Put(hash)
 	return ItemHash(sum)

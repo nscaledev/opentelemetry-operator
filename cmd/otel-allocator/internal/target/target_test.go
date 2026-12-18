@@ -324,6 +324,11 @@ func TestPlacementKey(t *testing.T) {
 	noJob := labels.FromMap(map[string]string{"__address__": "10.0.0.1:9100"})
 	assert.NotEqual(t, PlacementKeyLabels(noJob, "job-a"), PlacementKeyLabels(noJob, "job-b"))
 
+	// Without an instance label Prometheus uses the address, so the scrapes are the same.
+	noInstance := labels.FromMap(map[string]string{"__address__": "10.0.0.1:9100", "__metrics_path__": "/metrics", "job": "svc"})
+	assert.Equal(t, key, PlacementKeyLabels(noInstance, "job-b"))
+	assert.NotEqual(t, key, PlacementKeyLabels(with(map[string]string{"instance": "other"}), "job-b"))
+
 	// Label order in the builder does not matter.
 	b1 := labels.NewBuilder(labels.EmptyLabels()).Set("a", "1").Set("b", "2")
 	b2 := labels.NewBuilder(labels.EmptyLabels()).Set("b", "2").Set("a", "1")
