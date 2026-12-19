@@ -103,6 +103,9 @@ func (a *allocator) applyWeightReports(reports []collectorReport) {
 		for _, m := range ws.adoptObserved(a.targetItems, a.collectors) {
 			a.moveTarget(m)
 		}
+		for _, m := range ws.rejoinSplit(a.targetItems, a.collectors) {
+			a.moveTarget(m)
+		}
 		moves := ws.plan(a.targetItems, a.collectors)
 		for _, m := range moves {
 			a.moveTarget(m)
