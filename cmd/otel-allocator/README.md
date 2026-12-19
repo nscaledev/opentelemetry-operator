@@ -59,7 +59,7 @@ weighted:
   This is logged once.
 
 Metrics: `opentelemetry_allocator_collector_weight` (per collector), `opentelemetry_allocator_weighted_moves`
-(by `reason`: `adopt` or `rebalance`), `opentelemetry_allocator_weight_poll_errors` (per collector) and
+(by `reason`: `adopt`, `rejoin` or `rebalance`), `opentelemetry_allocator_weight_poll_errors` (per collector) and
 `opentelemetry_allocator_targets_unknown_weight`.
 
 ## Startup
@@ -87,7 +87,7 @@ weights. It is read-only and loads nothing from outside the allocator.
 | Target | Why the target is on its collector: last move with the loads at decision time, weight and its last polls, balance of its collector, `min_move_interval` pin |
 | Jobs | Targets, weight and spread per job; a job's scrape config with secrets redacted |
 | Same address | Targets that share one `host:port` and how they spread over collectors; groups of 3 or more that are uneven are flagged |
-| Moves | The last 1,000 reassignments (adopt, rebalance, collector added, collector removed) with totals since start |
+| Moves | The last 1,000 reassignments (adopt, rejoin, rebalance, collector added, collector removed) with totals since start |
 
 Strategies other than `weighted` show weights as "not measured".
 

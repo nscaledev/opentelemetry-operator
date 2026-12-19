@@ -559,6 +559,53 @@ func (s *weightedStrategy) adoptObserved(targets map[target.ItemHash]*target.Ite
 	return moves
 }
 
+// rejoinSplit returns moves that put a placement group assigned to several collectors on one of them.
+// A scrape-config reload can give two groups the same key while each keeps its collector.
+// The group goes to its observed owner if that collector holds a copy, else to the collector
+// holding the most copies, ties by collector name.
+func (s *weightedStrategy) rejoinSplit(targets map[target.ItemHash]*target.Item, collectors map[string]*Collector) []move {
+	holders := map[target.ItemHash]map[string]int{}
+	for _, item := range targets {
+		if _, ok := collectors[item.CollectorName]; !ok {
+			continue
+		}
+		key := item.PlacementKey()
+		if holders[key] == nil {
+			holders[key] = map[string]int{}
+		}
+		holders[key][item.CollectorName]++
+	}
+	dest := map[target.ItemHash]string{}
+	for key, cols := range holders {
+		if len(cols) < 2 {
+			continue
+		}
+		best := s.observedGroupOwner[key]
+		if cols[best] == 0 {
+			best = ""
+			for name, n := range cols {
+				if best == "" || n > cols[best] || (n == cols[best] && name < best) {
+					best = name
+				}
+			}
+		}
+		dest[key] = best
+	}
+	var moves []move
+	for _, item := range targets {
+		to, ok := dest[item.PlacementKey()]
+		if !ok || item.CollectorName == to {
+			continue
+		}
+		if _, ok := collectors[item.CollectorName]; !ok {
+			continue
+		}
+		moves = append(moves, move{item: item, from: item.CollectorName, to: to, reason: "rejoin"})
+	}
+	slices.SortFunc(moves, func(a, b move) int { return cmp.Compare(a.item.Hash(), b.item.Hash()) })
+	return moves
+}
+
 // candidate is one placement group on one collector; it moves as a unit.
 type candidate struct {
 	key   target.ItemHash

@@ -714,6 +714,56 @@ func TestWeighted_GroupObservedSplitConverges(t *testing.T) {
 	assert.Equal(t, want, requireColocated(t, a, groups), "each group goes to the owner of its heaviest copy")
 }
 
+func TestWeighted_GroupsMergedByReloadRejoin(t *testing.T) {
+	a, s, _, clock := newWeightedTest(t, WeightedStrategyConfig{})
+	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
+	// build returns two jobs' copies of each address; shared says whether a pair has one placement key.
+	build := func(shared bool) [][]*target.Item {
+		groups := make([][]*target.Item, 0, 12)
+		for i := range 12 {
+			addr := fmt.Sprintf("10.3.0.%d:9100", i)
+			ls := labels.FromMap(map[string]string{"__address__": addr, "job": "svc", "instance": addr})
+			var g []*target.Item
+			for j, job := range []string{"job-a", "job-b"} {
+				key := target.ItemHash(1000 + i*2 + j)
+				if shared {
+					key = target.ItemHash(1000 + i*2)
+				}
+				g = append(g, target.NewItemWithPlacementKey(job, addr, ls, "", target.HashLabels(ls, job), key))
+			}
+			groups = append(groups, g)
+		}
+		return groups
+	}
+	apart := build(false)
+	a.SetTargets(flatten(apart))
+	s.fetcher = fetcherFunc(func(collector string) ([]reportedTarget, error) {
+		var out []reportedTarget
+		for h, c := range assignment(a) {
+			if c == collector {
+				out = append(out, reportedTarget{ID: h.String(), Samples: 100, Up: true})
+			}
+		}
+		return out, nil
+	})
+	poll(a, clock, time.Minute)
+	before := assignment(a)
+	split := 0
+	for _, g := range apart {
+		if before[g[0].Hash()] != before[g[1].Hash()] {
+			split++
+		}
+	}
+	require.Positive(t, split, "the test needs pairs on different collectors before the reload")
+
+	// As after a scrape-config reload: the same targets, but each pair now has one placement key.
+	merged := build(true)
+	a.SetTargets(flatten(merged))
+	poll(a, clock, time.Minute)
+	requireColocated(t, a, merged)
+	assert.Empty(t, poll(a, clock, time.Minute), "a rejoined group does not move again")
+}
+
 func TestWeighted_RebalanceNeverSplitsGroups(t *testing.T) {
 	a, s, f, clock := newWeightedTest(t, WeightedStrategyConfig{MaxMovesPerInterval: 1})
 	a.SetCollectors(withIPs(MakeNCollectors(3, 0)))
