@@ -7,10 +7,12 @@ import (
 	"context"
 	"hash"
 	"hash/fnv"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/go-logr/logr"
 	go_yaml "github.com/goccy/go-yaml"
 	"github.com/prometheus/common/model"
@@ -38,6 +40,7 @@ type Discoverer struct {
 	configsMap                  map[allocatorWatcher.EventSource][]*promconfig.ScrapeConfig
 	relabelCfg                  map[string][]*relabel.Config
 	scrapeSeeds                 map[string][]labels.Label
+	paramSalts                  map[string][]paramSalt
 	filterRelabelConfig         bool
 	scrapeConfigsHash           hash.Hash
 	scrapeConfigsUpdater        scrapeConfigsUpdater
@@ -127,6 +130,7 @@ func (m *Discoverer) ApplyConfig(source allocatorWatcher.EventSource, scrapeConf
 	discoveryCfg := make(map[string]discovery.Configs)
 	relabelCfg := make(map[string][]*relabel.Config)
 	scrapeSeeds := make(map[string][]labels.Label)
+	paramSalts := make(map[string][]paramSalt)
 
 	for _, configs := range m.configsMap {
 		for _, scrapeConfig := range configs {
@@ -139,6 +143,7 @@ func (m *Discoverer) ApplyConfig(source allocatorWatcher.EventSource, scrapeConf
 			if m.filterRelabelConfig {
 				relabelCfg[scrapeConfig.JobName] = addNoShardingConfig(scrapeConfig.RelabelConfigs)
 				scrapeSeeds[scrapeConfig.JobName] = scrapeConfigSeeds(scrapeConfig)
+				paramSalts[scrapeConfig.JobName] = paramSaltsFor(scrapeConfig.Params)
 			}
 		}
 	}
@@ -161,6 +166,7 @@ func (m *Discoverer) ApplyConfig(source allocatorWatcher.EventSource, scrapeConf
 	m.mtxScrape.Lock()
 	m.relabelCfg = relabelCfg
 	m.scrapeSeeds = scrapeSeeds
+	m.paramSalts = paramSalts
 	m.mtxScrape.Unlock()
 
 	return m.manager.ApplyConfig(discoveryCfg)
@@ -226,12 +232,13 @@ func (m *Discoverer) Reload() {
 	for jobName, groups := range m.targetSets {
 		relabelCfg := m.relabelCfg[jobName]
 		seeds := m.scrapeSeeds[jobName]
+		salt := m.paramSalts[jobName]
 		wg.Add(1)
 		// Run the sync in parallel as these take a while and at high load can't catch up.
-		go func(idx int, jobName string, groups []*targetgroup.Group, relabelCfg []*relabel.Config, seeds []labels.Label) {
+		go func(idx int, jobName string, groups []*targetgroup.Group, relabelCfg []*relabel.Config, seeds []labels.Label, salt []paramSalt) {
 			defer wg.Done()
-			jobResults[idx] = m.processTargetGroups(jobName, groups, relabelCfg, seeds)
-		}(jobIndex, jobName, groups, relabelCfg, seeds)
+			jobResults[idx] = m.processJob(jobName, groups, relabelCfg, seeds, salt)
+		}(jobIndex, jobName, groups, relabelCfg, seeds, salt)
 		jobIndex++
 	}
 	m.mtxScrape.Unlock()
@@ -254,6 +261,11 @@ func (m *Discoverer) Reload() {
 // computed from the relabeled labels while the builder is still available, avoiding a later
 // recomputation.
 func (m *Discoverer) processTargetGroups(jobName string, groups []*targetgroup.Group, relabelCfg []*relabel.Config, seeds []labels.Label) []*Item {
+	return m.processJob(jobName, groups, relabelCfg, seeds, nil)
+}
+
+// processJob is processTargetGroups with the job's query params mixed into each placement key.
+func (m *Discoverer) processJob(jobName string, groups []*targetgroup.Group, relabelCfg []*relabel.Config, seeds []labels.Label, params []paramSalt) []*Item {
 	// the builder for group labels
 	groupBuilder := labels.NewScratchBuilder(labelBuilderPreallocSize)
 
@@ -326,8 +338,20 @@ func (m *Discoverer) processTargetGroups(jobName string, groups []*targetgroup.G
 				}
 			}
 			hash := HashFromBuilder(relabelBuilder, jobName)
+			// Without relabeling these are not the final labels, so the target stays its own group.
+			key := hash
+			if len(relabelCfg) > 0 {
+				key = PlacementKeyFromBuilder(relabelBuilder)
+				for _, p := range params {
+					key += p.rest
+					// Prometheus falls back to the configured value when relabeling removed the label.
+					if relabelBuilder.Get(p.label) == "" {
+						key += p.first
+					}
+				}
+			}
 
-			targets = append(targets, NewItem(jobName, string(t[model.AddressLabel]), itemLabels, "", hash))
+			targets = append(targets, NewItemWithPlacementKey(jobName, string(t[model.AddressLabel]), itemLabels, "", hash, key))
 		}
 	}
 	m.targetsDiscovered.Record(context.Background(), count, metric.WithAttributes(attribute.String("job.name", jobName)))
@@ -356,6 +380,41 @@ func scrapeConfigSeeds(cfg *promconfig.ScrapeConfig) []labels.Label {
 		}
 	}
 	return seeds
+}
+
+// paramSalt holds what a scrape config's query param adds to the scrape URL beyond its
+// __param_ label: the values after the first, and the first when relabeling removed the label.
+type paramSalt struct {
+	label string
+	first ItemHash
+	rest  ItemHash
+}
+
+func paramSaltsFor(params url.Values) []paramSalt {
+	salts := make([]paramSalt, 0, len(params))
+	for k, v := range params {
+		if len(v) == 0 {
+			continue
+		}
+		p := paramSalt{label: model.ParamLabelPrefix + k}
+		// Same hash PlacementKeyFromBuilder gives the label, so both forms of one URL match.
+		h := xxhash.New()
+		_, _ = h.WriteString(p.label)
+		_, _ = h.Write(seps)
+		_, _ = h.WriteString(v[0])
+		p.first = ItemHash(h.Sum64())
+		if len(v) > 1 {
+			h.Reset()
+			_, _ = h.WriteString(k)
+			for _, extra := range v[1:] {
+				_, _ = h.Write(seps)
+				_, _ = h.WriteString(extra)
+			}
+			p.rest = ItemHash(h.Sum64())
+		}
+		salts = append(salts, p)
+	}
+	return salts
 }
 
 // addNoShardingConfig adds a relabel config to disable sharding for the given job. This is needed because the scrape

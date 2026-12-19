@@ -300,3 +300,39 @@ func TestItemHashReturnsConstructorHash(t *testing.T) {
 	assert.Equal(t, HashLabels(ls, "job"), h1)
 	assert.NotZero(t, h1)
 }
+
+func TestPlacementKey(t *testing.T) {
+	base := map[string]string{"__address__": "10.0.0.1:9100", "__metrics_path__": "/metrics", "job": "svc", "instance": "10.0.0.1:9100"}
+	with := func(extra map[string]string) labels.Labels {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return labels.FromMap(m)
+	}
+	key := PlacementKeyLabels(with(nil))
+	assert.Equal(t, key, PlacementKeyLabels(with(map[string]string{"__meta_kubernetes_pod_name": "p", "__scrape_interval__": "15s", "__tmp_x": "y"})), "labels outside the URL and final labels are ignored")
+	assert.NotEqual(t, key, PlacementKeyLabels(with(map[string]string{"__metrics_path__": "/other"})))
+	assert.NotEqual(t, key, PlacementKeyLabels(with(map[string]string{"team": "x"})))
+	assert.NotEqual(t, HashLabels(with(nil), "job-a"), HashLabels(with(nil), "job-b"), "item hashes stay per job")
+
+	// A job label dropped by relabeling stays absent: the key does not depend on the job name.
+	noJob := labels.FromMap(map[string]string{"__address__": "10.0.0.1:9100", "__metrics_path__": "/metrics", "instance": "10.0.0.1:9100"})
+	assert.NotEqual(t, key, PlacementKeyLabels(noJob))
+
+	// Without an instance label Prometheus uses the address, so the scrapes are the same.
+	noInstance := labels.FromMap(map[string]string{"__address__": "10.0.0.1:9100", "__metrics_path__": "/metrics", "job": "svc"})
+	assert.Equal(t, key, PlacementKeyLabels(noInstance))
+	assert.NotEqual(t, key, PlacementKeyLabels(with(map[string]string{"instance": "other"})))
+
+	// Label order in the builder does not matter.
+	b1 := labels.NewBuilder(labels.EmptyLabels()).Set("a", "1").Set("b", "2")
+	b2 := labels.NewBuilder(labels.EmptyLabels()).Set("b", "2").Set("a", "1")
+	assert.Equal(t, PlacementKeyFromBuilder(b1), PlacementKeyFromBuilder(b2))
+
+	item := NewItem("job-a", "url", with(nil), "", HashLabels(with(nil), "job-a"))
+	assert.Equal(t, item.Hash(), item.PlacementKey(), "items without a key are their own group")
+}

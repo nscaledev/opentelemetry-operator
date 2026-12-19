@@ -1,0 +1,9 @@
+change_type: enhancement
+component: target allocator
+note: The `weighted` allocation strategy keeps targets with the same scrape URL and final labels from different jobs on one collector.
+issues: []
+subtext: |
+  Such targets form a group that is placed, adopted and rebalanced together and counted once in a collector's load.
+  A group that a scrape-config reload leaves on several collectors is moved to one of them on the next weight poll.
+  `max_moves_per_interval` now counts groups, so the moves metric can report more targets than the limit.
+  On the first poll after an upgrade, groups that are split across collectors are merged once.
