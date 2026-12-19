@@ -716,24 +716,37 @@ func TestProcessTargetGroupsNoRelabelConfig(t *testing.T) {
 	assert.NotEqual(t, got[0].PlacementKey(), other[0].PlacementKey())
 }
 
-// Labels carry only the first value of a query param, so later values must still split the group.
-func TestPlacementKeyIncludesExtraParamValues(t *testing.T) {
+// Labels carry only the first value of a query param, and relabeling can remove even that,
+// while the scrape URL keeps every configured value.
+func TestPlacementKeyIncludesConfiguredParams(t *testing.T) {
 	d := newTestDiscoverer(t, config.FilterStrategyRelabelConfig, nil)
 	groups := []*targetgroup.Group{{Targets: []model.LabelSet{{model.AddressLabel: "10.0.0.1:9090"}}}}
-	relabelCfg := []*relabel.Config{{
+	sameJob := &relabel.Config{
 		Action: relabel.Replace, TargetLabel: "job", Replacement: "same", Regex: relabel.MustNewRegexp("(.*)"),
 		NameValidationScheme: model.UTF8Validation,
-	}}
-	key := func(job string, collect ...string) ItemHash {
+	}
+	dropParams := &relabel.Config{
+		Action: relabel.LabelDrop, Regex: relabel.MustNewRegexp("__param_.*"), NameValidationScheme: model.UTF8Validation,
+	}
+	key := func(job string, drop bool, collect ...string) ItemHash {
 		params := url.Values{"collect[]": collect}
 		seeds := scrapeConfigSeeds(&promconfig.ScrapeConfig{JobName: job, Params: params, MetricsPath: "/metrics", Scheme: "http"})
-		got := d.processJob(job, groups, relabelCfg, seeds, extraParamsSalt(params))
+		cfg := []*relabel.Config{sameJob}
+		if drop {
+			cfg = append(cfg, dropParams)
+		}
+		got := d.processJob(job, groups, cfg, seeds, paramSaltsFor(params))
 		require.Len(t, got, 1)
 		return got[0].PlacementKey()
 	}
-	assert.Equal(t, key("a", "x", "y"), key("b", "x", "y"))
-	assert.NotEqual(t, key("a", "x", "y"), key("b", "x", "z"))
-	assert.NotEqual(t, key("a", "x"), key("b", "x", "y"))
+	assert.Equal(t, key("a", false, "x", "y"), key("b", false, "x", "y"))
+	assert.NotEqual(t, key("a", false, "x", "y"), key("b", false, "x", "z"))
+	assert.NotEqual(t, key("a", false, "x"), key("b", false, "x", "y"))
+	// The label is gone but the URL still differs.
+	assert.NotEqual(t, key("a", true, "x"), key("b", true, "y"))
+	assert.Equal(t, key("a", true, "x"), key("b", true, "x"))
+	// Same URL whether or not the label survived relabeling.
+	assert.Equal(t, key("a", true, "x", "y"), key("b", false, "x", "y"))
 }
 
 // TestProcessTargetGroupsNamespace verifies that GetNamespace returns the
