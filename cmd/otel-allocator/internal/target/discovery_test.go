@@ -707,7 +707,12 @@ func TestProcessTargetGroupsNoRelabelConfig(t *testing.T) {
 		// relabeling runs, so it matches HashLabels over the item's labels.
 		assert.NotZero(t, item.Hash())
 		assert.Equal(t, HashLabels(item.Labels, item.JobName), item.Hash())
+		// Unrelabeled labels are not the final scrape labels, so the item is its own placement group.
+		assert.Equal(t, item.Hash(), item.PlacementKey())
 	}
+	other := d.processTargetGroups("other", groups, nil, nil)
+	require.Len(t, other, 2)
+	assert.NotEqual(t, got[0].PlacementKey(), other[0].PlacementKey())
 }
 
 // TestProcessTargetGroupsNamespace verifies that GetNamespace returns the
