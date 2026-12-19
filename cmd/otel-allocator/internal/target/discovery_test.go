@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"hash"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -713,6 +714,26 @@ func TestProcessTargetGroupsNoRelabelConfig(t *testing.T) {
 	other := d.processTargetGroups("other", groups, nil, nil)
 	require.Len(t, other, 2)
 	assert.NotEqual(t, got[0].PlacementKey(), other[0].PlacementKey())
+}
+
+// Labels carry only the first value of a query param, so later values must still split the group.
+func TestPlacementKeyIncludesExtraParamValues(t *testing.T) {
+	d := newTestDiscoverer(t, config.FilterStrategyRelabelConfig, nil)
+	groups := []*targetgroup.Group{{Targets: []model.LabelSet{{model.AddressLabel: "10.0.0.1:9090"}}}}
+	relabelCfg := []*relabel.Config{{
+		Action: relabel.Replace, TargetLabel: "job", Replacement: "same", Regex: relabel.MustNewRegexp("(.*)"),
+		NameValidationScheme: model.UTF8Validation,
+	}}
+	key := func(job string, collect ...string) ItemHash {
+		params := url.Values{"collect[]": collect}
+		seeds := scrapeConfigSeeds(&promconfig.ScrapeConfig{JobName: job, Params: params, MetricsPath: "/metrics", Scheme: "http"})
+		got := d.processJob(job, groups, relabelCfg, seeds, extraParamsSalt(params))
+		require.Len(t, got, 1)
+		return got[0].PlacementKey()
+	}
+	assert.Equal(t, key("a", "x", "y"), key("b", "x", "y"))
+	assert.NotEqual(t, key("a", "x", "y"), key("b", "x", "z"))
+	assert.NotEqual(t, key("a", "x"), key("b", "x", "y"))
 }
 
 // TestProcessTargetGroupsNamespace verifies that GetNamespace returns the
